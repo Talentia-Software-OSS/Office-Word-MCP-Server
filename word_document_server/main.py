@@ -6,6 +6,7 @@ Supports multiple transports: stdio, sse, and streamable-http using standalone F
 
 import os
 import sys
+from typing import List
 from dotenv import load_dotenv
 
 # Load environment variables from .env file
@@ -23,6 +24,7 @@ from word_document_server.tools import (
     extended_document_tools,
     comment_tools
 )
+from word_document_server.tools.content_tools import ContentBlock
 from word_document_server.tools.content_tools import replace_paragraph_block_below_header_tool
 from word_document_server.tools.content_tools import replace_block_between_manual_anchors_tool
 
@@ -207,6 +209,9 @@ def register_tools():
                       bold: bool = None, italic: bool = None, color: str = None):
         """Add a paragraph to a Word document with optional formatting.
 
+        The paragraph is appended at the END of the document. To write several
+        blocks in order, use add_content_blocks.
+
         Args:
             filename: Path to Word document
             text: Paragraph text content
@@ -226,6 +231,9 @@ def register_tools():
                     bold: bool = None, italic: bool = None, border_bottom: bool = False):
         """Add a heading to a Word document with optional formatting.
 
+        The heading is appended at the END of the document. To write several
+        blocks in order, use add_content_blocks.
+
         Args:
             filename: Path to Word document
             text: Heading text
@@ -238,6 +246,26 @@ def register_tools():
         """
         path = resolve_document_path(filename)
         return content_tools.add_heading(path, text, level, font_name, font_size, bold, italic, border_bottom)
+
+    @mcp.tool()
+    def add_content_blocks(filename: str, blocks: List[ContentBlock]):
+        """Write headings, paragraphs, tables and page breaks at the end of a document, top to bottom.
+
+        ONE call carries the whole text of a new document: the blocks are written
+        in list order. A section is its heading block followed by its paragraph
+        blocks. Never send the headings in one call and the paragraphs in another.
+
+        Args:
+            filename: Path to Word document
+            blocks: The blocks in reading order. A block has only the keys type,
+                text, level, style and rows:
+                - {"type": "heading", "text": "Results", "level": 1} (level 1-9, default 1)
+                - {"type": "paragraph", "text": "...", "style": "Normal"} (style optional)
+                - {"type": "table", "rows": [["Team", "Budget"], ["Marketing", 50000]]}
+                - {"type": "page_break"}
+        """
+        path = resolve_document_path(filename)
+        return content_tools.add_content_blocks(path, blocks)
 
     @mcp.tool()
     def add_picture(filename: str, image_path: str, width: float = None):
