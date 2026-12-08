@@ -48,11 +48,43 @@ def test_a_list_of_strings_replaces_the_block_in_order(call_word_tool, three_sec
         ("Heading 1", "Next steps"), ("Normal", "Next steps p1"), ("Normal", "Next steps p2")]
 
 
-def test_null_end_anchor_and_style_pass_the_schema(call_word_tool, three_section_document):
+def test_without_an_end_anchor_the_block_ends_at_the_next_heading(
+        call_word_tool, three_section_document, read_paragraphs):
     is_error, text = call_word_tool(
         "replace_block_between_manual_anchors", filename=str(three_section_document),
         start_anchor_text="Results", new_paragraphs=["New result."],
         end_anchor_text=None, new_paragraph_style=None)
 
     assert not is_error, text
-    assert "validation error" not in text
+    assert "removed 2 elements" in text
+    assert read_paragraphs(three_section_document)[3:] == [
+        ("Heading 1", "Results"), ("Normal", "New result."),
+        ("Heading 1", "Next steps"), ("Normal", "Next steps p1"), ("Normal", "Next steps p2")]
+
+
+def test_the_block_between_two_anchors_is_replaced_in_order(
+        call_word_tool, three_section_document, read_paragraphs):
+    is_error, text = call_word_tool(
+        "replace_block_between_manual_anchors", filename=str(three_section_document),
+        start_anchor_text="Introduction", end_anchor_text="Next steps",
+        new_paragraphs=["First.", "Second."])
+
+    assert not is_error, text
+    assert read_paragraphs(three_section_document) == [
+        ("Heading 1", "Introduction"), ("Normal", "First."), ("Normal", "Second."),
+        ("Heading 1", "Next steps"), ("Normal", "Next steps p1"), ("Normal", "Next steps p2")]
+
+
+@pytest.mark.parametrize("anchors", [
+    {"start_anchor_text": "Missing"},
+    {"start_anchor_text": "Results", "end_anchor_text": "Missing"},
+])
+def test_a_missing_anchor_writes_nothing(call_word_tool, three_section_document, anchors):
+    before = three_section_document.read_bytes()
+
+    _, text = call_word_tool(
+        "replace_block_between_manual_anchors", filename=str(three_section_document),
+        new_paragraphs=["Unused."], **anchors)
+
+    assert "anchor 'Missing' not found" in text
+    assert three_section_document.read_bytes() == before
