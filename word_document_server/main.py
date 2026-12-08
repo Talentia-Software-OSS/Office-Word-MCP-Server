@@ -6,7 +6,7 @@ Supports multiple transports: stdio, sse, and streamable-http using standalone F
 
 import os
 import sys
-from typing import List
+from typing import List, Optional
 from dotenv import load_dotenv
 
 # Load environment variables from .env file
@@ -183,21 +183,21 @@ def register_tools():
         return document_tools.get_document_xml_tool(path)
 
     @mcp.tool()
-    def insert_header_near_text(filename: str, target_text: str = None, header_title: str = None, position: str = 'after', header_style: str = 'Heading 1', target_paragraph_index: int = None):
+    def insert_header_near_text(filename: str, target_text: Optional[str] = None, header_title: Optional[str] = None, position: str = 'after', header_style: str = 'Heading 1', target_paragraph_index: Optional[int] = None):
         """Insert a header (with specified style) before or after the target paragraph. Specify by text or paragraph index. Args: filename (str), target_text (str, optional), header_title (str), position ('before' or 'after'), header_style (str, default 'Heading 1'), target_paragraph_index (int, optional)."""
         path = resolve_document_path(filename)
         return content_tools.insert_header_near_text_tool(path, target_text, header_title, position, header_style, target_paragraph_index)
 
     @mcp.tool()
-    def insert_line_or_paragraph_near_text(filename: str, target_text: str = None, line_text: str = None, position: str = 'after', line_style: str = None, target_paragraph_index: int = None):
+    def insert_line_or_paragraph_near_text(filename: str, target_text: Optional[str] = None, line_text: Optional[str] = None, position: str = 'after', line_style: Optional[str] = None, target_paragraph_index: Optional[int] = None):
         """
-        Insert a new line or paragraph (with specified or matched style) before or after the target paragraph. Specify by text or paragraph index. Args: filename (str), target_text (str, optional), line_text (str), position ('before' or 'after'), line_style (str, optional), target_paragraph_index (int, optional).
+        Insert a new line or paragraph before or after the target paragraph. Specify by text or paragraph index. Args: filename (str), target_text (str, optional), line_text (str: the text to insert), position ('before' or 'after'), line_style (str, optional; without it the new paragraph takes the target's style, or Normal when the target is a heading), target_paragraph_index (int, optional).
         """
         path = resolve_document_path(filename)
         return content_tools.insert_line_or_paragraph_near_text_tool(path, target_text, line_text, position, line_style, target_paragraph_index)
 
     @mcp.tool()
-    def insert_numbered_list_near_text(filename: str, target_text: str = None, list_items: list = None, position: str = 'after', target_paragraph_index: int = None, bullet_type: str = 'bullet'):
+    def insert_numbered_list_near_text(filename: str, target_text: Optional[str] = None, list_items: Optional[List[str]] = None, position: str = 'after', target_paragraph_index: Optional[int] = None, bullet_type: str = 'bullet'):
         """Insert a bulleted or numbered list before or after the target paragraph. Specify by text or paragraph index. Args: filename (str), target_text (str, optional), list_items (list of str), position ('before' or 'after'), target_paragraph_index (int, optional), bullet_type ('bullet' for bullets or 'number' for numbered lists, default: 'bullet')."""
         path = resolve_document_path(filename)
         return content_tools.insert_numbered_list_near_text_tool(path, target_text, list_items, position, target_paragraph_index, bullet_type)
@@ -514,14 +514,20 @@ def register_tools():
         return extended_document_tools.convert_to_pdf(path, output_path)
 
     @mcp.tool()
-    def replace_paragraph_block_below_header(filename: str, header_text: str, new_paragraphs: list, detect_block_end_fn=None):
-        """Reemplaza el bloque de párrafos debajo de un encabezado, evitando modificar TOC."""
+    def replace_paragraph_block_below_header(filename: str, header_text: str, new_paragraphs: List[str], detect_block_end_fn=None):
+        """Replace everything under the heading header_text, up to the next heading, with new paragraphs (TOC is left untouched).
+
+        new_paragraphs is a list of plain strings, one per paragraph, e.g. ["First paragraph.", "Second paragraph."].
+        """
         path = resolve_document_path(filename)
         return replace_paragraph_block_below_header_tool(path, header_text, new_paragraphs, detect_block_end_fn)
 
     @mcp.tool()
-    def replace_block_between_manual_anchors(filename: str, start_anchor_text: str, new_paragraphs: list, end_anchor_text: str = None, match_fn=None, new_paragraph_style: str = None):
-        """Replace all content between start_anchor_text and end_anchor_text (or next logical header if not provided)."""
+    def replace_block_between_manual_anchors(filename: str, start_anchor_text: str, new_paragraphs: List[str], end_anchor_text: str = None, match_fn=None, new_paragraph_style: str = None):
+        """Replace all content between start_anchor_text and end_anchor_text (or next logical header if not provided).
+
+        new_paragraphs is a list of plain strings, one per paragraph, e.g. ["First paragraph.", "Second paragraph."].
+        """
         path = resolve_document_path(filename)
         return replace_block_between_manual_anchors_tool(path, start_anchor_text, new_paragraphs, end_anchor_text, match_fn, new_paragraph_style)
 

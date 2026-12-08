@@ -240,6 +240,15 @@ def insert_header_near_text(doc_path: str, target_text: str = None, header_title
         return f"Failed to insert header: {str(e)}"
 
 
+def _inserted_line_style_name(anchor, line_style: str = None) -> str:
+    """Style of a line inserted next to anchor: the given one, Normal next to a heading, else the anchor's."""
+    if line_style:
+        return line_style
+    if is_heading_paragraph(anchor):
+        return 'Normal'
+    return anchor.style.name
+
+
 def insert_line_or_paragraph_near_text(doc_path: str, target_text: str = None, line_text: str = "", position: str = 'after', line_style: str = None, target_paragraph_index: int = None) -> str:
     """
     Insert a new line or paragraph (with specified or matched style) before or after the target paragraph.
@@ -279,8 +288,7 @@ def insert_line_or_paragraph_near_text(doc_path: str, target_text: str = None, l
                 if p is para:
                     anchor_index = i
                     break
-        # Determine style: use provided or match target
-        style = line_style if line_style else para.style
+        style = _inserted_line_style_name(para, line_style)
         new_para = doc.add_paragraph(line_text, style=style)
         if position == 'before':
             para._element.addprevious(new_para._element)
