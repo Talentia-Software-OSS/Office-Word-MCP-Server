@@ -61,6 +61,16 @@ def test_a_heading_block_is_heading_styled_and_a_paragraph_block_is_not(call_wor
         ("Heading 2", "Budget"), ("Normal", "Plain."), ("Quote", "Quoted."), ("Normal", "Unknown style.")]
 
 
+def test_a_non_paragraph_style_falls_back_to_normal(call_word_tool, document_path, read_paragraphs):
+    blocks = [{"type": "paragraph", "text": "Styled as a table.", "style": "Table Grid"}]
+
+    is_error, text = call_word_tool("add_content_blocks", filename=str(document_path), blocks=blocks)
+
+    assert not is_error, text
+    assert text.endswith("; style 'Table Grid' not found, Normal used")
+    assert read_paragraphs(document_path) == [("Normal", "Styled as a table.")]
+
+
 def test_a_table_block_sits_between_its_neighbours(call_word_tool, document_path):
     blocks = [
         {"type": "paragraph", "text": "Overview"},
@@ -137,6 +147,7 @@ def test_a_page_break_block_keeps_its_position(call_word_tool, document_path):
     ([{"type": "table", "rows": [[]]}],
      "Invalid content block 0: a table block needs at least one row with at least one cell"),
     ([{"type": "paragraph", "text": "x"}] * 501, "Invalid content blocks: at most 500 blocks per call, got 501"),
+    ([], "Invalid content blocks: at least one block is required"),
 ])
 def test_an_invalid_block_writes_nothing(call_word_tool, document_path, blocks, problem):
     before = document_path.read_bytes()

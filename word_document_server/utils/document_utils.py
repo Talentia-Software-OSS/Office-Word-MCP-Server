@@ -241,10 +241,10 @@ def insert_header_near_text(doc_path: str, target_text: str = None, header_title
 
 
 def _inserted_line_style_name(anchor, line_style: str = None) -> str:
-    """Style of a line inserted next to anchor: the given one, Normal next to a heading, else the anchor's."""
+    """Style of a line inserted next to anchor: the given one, Normal next to a heading or the title, else the anchor's."""
     if line_style:
         return line_style
-    if is_heading_paragraph(anchor):
+    if is_heading_paragraph(anchor) or anchor.style.name.lower() == 'title':
         return 'Normal'
     return anchor.style.name
 

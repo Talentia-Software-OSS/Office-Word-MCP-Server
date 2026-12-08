@@ -59,7 +59,7 @@ def _append_paragraph(doc, text: str, style: Optional[str]) -> Optional[str]:
     try:
         paragraph.style = style
         return None
-    except KeyError:
+    except (KeyError, ValueError):
         paragraph.style = doc.styles['Normal']
         return style
 
@@ -88,6 +88,8 @@ def _content_block_problem(block: ContentBlock) -> Optional[str]:
 
 def _validate_content_blocks(blocks: List[ContentBlock]) -> Optional[str]:
     """The first problem of the block list, in the shape the gateway classifies, or None."""
+    if not blocks:
+        return "Invalid content blocks: at least one block is required"
     if len(blocks) > MAX_CONTENT_BLOCKS:
         return f"Invalid content blocks: at most {MAX_CONTENT_BLOCKS} blocks per call, got {len(blocks)}"
     for index, block in enumerate(blocks):
@@ -147,7 +149,11 @@ async def add_content_blocks(filename: str, blocks: List[ContentBlock]) -> str:
     try:
         doc = Document(filename)
         ensure_heading_style(doc)
-        missing_styles = [style for style in (_append_content_block(doc, block) for block in blocks) if style]
+        missing_styles = []
+        for block in blocks:
+            missing_style = _append_content_block(doc, block)
+            if missing_style:
+                missing_styles.append(missing_style)
         doc.save(filename)
     except Exception as e:
         return f"Failed to add content blocks: {str(e)}"
@@ -582,8 +588,18 @@ async def search_and_replace(filename: str, find_text: str, replace_text: str) -
     except Exception as e:
         return f"Failed to search and replace: {str(e)}"
 
+def _blank_text_problem(argument_name: str, text: Optional[str]) -> Optional[str]:
+    """The classified failure for a missing or blank text argument, or None when it has text."""
+    if text is None or not str(text).strip():
+        return f"Invalid {argument_name}: a non-empty text is required"
+    return None
+
+
 async def insert_header_near_text_tool(filename: str, target_text: str = None, header_title: str = "", position: str = 'after', header_style: str = 'Heading 1', target_paragraph_index: int = None) -> str:
     """Insert a header (with specified style) before or after the target paragraph. Specify by text or paragraph index."""
+    problem = _blank_text_problem("header_title", header_title)
+    if problem:
+        return problem
     filename = ensure_docx_extension(filename)
     return insert_header_near_text(filename, target_text, header_title, position, header_style, target_paragraph_index)
 
@@ -594,6 +610,9 @@ async def insert_numbered_list_near_text_tool(filename: str, target_text: str = 
 
 async def insert_line_or_paragraph_near_text_tool(filename: str, target_text: str = None, line_text: str = "", position: str = 'after', line_style: str = None, target_paragraph_index: int = None) -> str:
     """Insert a new line or paragraph (with specified or matched style) before or after the target paragraph. Specify by text or paragraph index."""
+    problem = _blank_text_problem("line_text", line_text)
+    if problem:
+        return problem
     filename = ensure_docx_extension(filename)
     return insert_line_or_paragraph_near_text(filename, target_text, line_text, position, line_style, target_paragraph_index)
 

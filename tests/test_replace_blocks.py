@@ -46,3 +46,13 @@ def test_a_list_of_strings_replaces_the_block_in_order(call_word_tool, three_sec
     assert read_paragraphs(three_section_document)[6:] == [
         ("Heading 1", "Risks"), ("Normal", "Risk one."), ("Normal", "Risk two."),
         ("Heading 1", "Next steps"), ("Normal", "Next steps p1"), ("Normal", "Next steps p2")]
+
+
+def test_null_end_anchor_and_style_pass_the_schema(call_word_tool, three_section_document):
+    is_error, text = call_word_tool(
+        "replace_block_between_manual_anchors", filename=str(three_section_document),
+        start_anchor_text="Results", new_paragraphs=["New result."],
+        end_anchor_text=None, new_paragraph_style=None)
+
+    assert not is_error, text
+    assert "validation error" not in text

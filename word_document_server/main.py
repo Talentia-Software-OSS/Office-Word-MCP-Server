@@ -24,9 +24,11 @@ from word_document_server.tools import (
     extended_document_tools,
     comment_tools
 )
-from word_document_server.tools.content_tools import ContentBlock
-from word_document_server.tools.content_tools import replace_paragraph_block_below_header_tool
-from word_document_server.tools.content_tools import replace_block_between_manual_anchors_tool
+from word_document_server.tools.content_tools import (
+    ContentBlock,
+    replace_block_between_manual_anchors_tool,
+    replace_paragraph_block_below_header_tool,
+)
 
 
 def get_documents_root() -> str:
@@ -523,7 +525,7 @@ def register_tools():
         return replace_paragraph_block_below_header_tool(path, header_text, new_paragraphs, detect_block_end_fn)
 
     @mcp.tool()
-    def replace_block_between_manual_anchors(filename: str, start_anchor_text: str, new_paragraphs: List[str], end_anchor_text: str = None, match_fn=None, new_paragraph_style: str = None):
+    def replace_block_between_manual_anchors(filename: str, start_anchor_text: str, new_paragraphs: List[str], end_anchor_text: Optional[str] = None, match_fn=None, new_paragraph_style: Optional[str] = None):
         """Replace all content between start_anchor_text and end_anchor_text (or next logical header if not provided).
 
         new_paragraphs is a list of plain strings, one per paragraph, e.g. ["First paragraph.", "Second paragraph."].

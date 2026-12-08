@@ -82,3 +82,31 @@ def test_the_result_names_the_style(call_word_tool, document_with_heading):
 
     assert text.startswith("Line/paragraph inserted after ")
     assert text.endswith(" with style 'Normal'.")
+
+
+@pytest.mark.parametrize("tool, argument", [
+    ("insert_line_or_paragraph_near_text", "line_text"),
+    ("insert_header_near_text", "header_title"),
+])
+@pytest.mark.parametrize("value", [None, "   "])
+def test_a_null_or_blank_text_is_refused_and_writes_nothing(call_word_tool, document_with_heading, tool, argument, value):
+    before = document_with_heading.read_bytes()
+
+    is_error, text = call_word_tool(
+        tool, filename=str(document_with_heading), target_text="Introduction", position="after", **{argument: value})
+
+    assert (is_error, text) == (False, f"Invalid {argument}: a non-empty text is required")
+    assert document_with_heading.read_bytes() == before
+
+
+def test_text_inserted_after_the_title_is_not_title_styled(call_word_tool, document_path, read_paragraphs):
+    doc = Document(document_path)
+    doc.add_heading("My Title", level=0)
+    doc.save(document_path)
+
+    is_error, text = call_word_tool(
+        "insert_line_or_paragraph_near_text", filename=str(document_path),
+        target_text="My Title", line_text="After the title.", position="after")
+
+    assert not is_error, text
+    assert read_paragraphs(document_path) == [("Title", "My Title"), ("Normal", "After the title.")]
