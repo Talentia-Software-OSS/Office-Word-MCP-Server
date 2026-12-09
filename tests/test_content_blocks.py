@@ -9,6 +9,8 @@ from docx.oxml.ns import qn
 from fastmcp import Client
 import pytest
 
+from word_document_server.tools import content_tools
+
 RUN_3_SECTIONS = ("Introduction", "Results", "Next steps")
 
 
@@ -148,6 +150,15 @@ def test_a_page_break_block_keeps_its_position(call_word_tool, document_path):
      "Invalid content block 0: a table block needs at least one row with at least one cell"),
     ([{"type": "paragraph", "text": "x"}] * 501, "Invalid content blocks: at most 500 blocks per call, got 501"),
     ([], "Invalid content blocks: at least one block is required"),
+    ([{"type": "paragraph", "text": "Fine"}, {"type": "paragraph", "text": "Page\x0cbreak"}],
+     "Invalid content block 1: the text holds the control character U+000C, "
+     "which a Word document cannot store; remove it"),
+    ([{"type": "table", "rows": [["Team", "Null\x00byte"]]}],
+     "Invalid content block 0: a table cell holds the control character U+0000, "
+     "which a Word document cannot store; remove it"),
+    ([{"type": "table", "rows": [["x"] * 64]}], "Invalid content block 0: a table block has at most 63 columns, got 64"),
+    ([{"type": "table", "rows": [["x"] * 10] * 600}] * 2,
+     "Invalid content blocks: at most 10000 table cells per call, got 12000"),
 ])
 def test_an_invalid_block_writes_nothing(call_word_tool, document_path, blocks, problem):
     before = document_path.read_bytes()
@@ -155,6 +166,38 @@ def test_an_invalid_block_writes_nothing(call_word_tool, document_path, blocks, 
     is_error, text = call_word_tool("add_content_blocks", filename=str(document_path), blocks=blocks)
 
     assert (is_error, text) == (False, problem)
+    assert document_path.read_bytes() == before
+
+
+@pytest.mark.parametrize("level", [0, 10])
+def test_a_heading_level_outside_1_to_9_is_refused_and_writes_nothing(call_word_tool, document_path, level):
+    before = document_path.read_bytes()
+
+    is_error, text = call_word_tool(
+        "add_content_blocks", filename=str(document_path), blocks=[{"type": "heading", "text": "Intro", "level": level}])
+
+    assert is_error
+    assert "validation error" in text
+    assert document_path.read_bytes() == before
+
+
+def test_a_failure_mid_append_leaves_the_document_unchanged(call_word_tool, document_path, monkeypatch):
+    append = content_tools._append_content_block
+    calls = []
+
+    def fail_on_the_second_block(doc, block):
+        calls.append(block)
+        if len(calls) == 2:
+            raise RuntimeError("disk full")
+        return append(doc, block)
+
+    monkeypatch.setattr(content_tools, "_append_content_block", fail_on_the_second_block)
+    before = document_path.read_bytes()
+
+    is_error, text = call_word_tool(
+        "add_content_blocks", filename=str(document_path), blocks=_section_blocks("Introduction"))
+
+    assert (is_error, text) == (False, "Failed to add content blocks: disk full")
     assert document_path.read_bytes() == before
 
 

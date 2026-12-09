@@ -110,3 +110,16 @@ def test_text_inserted_after_the_title_is_not_title_styled(call_word_tool, docum
 
     assert not is_error, text
     assert read_paragraphs(document_path) == [("Title", "My Title"), ("Normal", "After the title.")]
+
+
+def test_text_inserted_after_the_subtitle_is_not_subtitle_styled(call_word_tool, document_path, read_paragraphs):
+    doc = Document(document_path)
+    doc.add_paragraph("My Subtitle", style="Subtitle")
+    doc.save(document_path)
+
+    is_error, text = call_word_tool(
+        "insert_line_or_paragraph_near_text", filename=str(document_path),
+        target_text="My Subtitle", line_text="After the subtitle.", position="after")
+
+    assert not is_error, text
+    assert read_paragraphs(document_path) == [("Subtitle", "My Subtitle"), ("Normal", "After the subtitle.")]

@@ -1,5 +1,6 @@
 fastmcp
 python-docx
+pydantic>=2.4
 msoffcrypto-tool
 docx2pdf
 python-dotenv

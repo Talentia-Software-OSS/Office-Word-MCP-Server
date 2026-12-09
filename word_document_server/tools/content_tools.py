@@ -5,7 +5,7 @@ These tools add various types of content to Word documents,
 including headings, paragraphs, tables, images, and page breaks.
 """
 import os
-from itertools import islice
+import re
 from typing import List, Literal, Optional, Dict, Any, Union
 from docx import Document
 from docx.shared import Inches, Pt, RGBColor
@@ -17,6 +17,12 @@ from word_document_server.core.styles import ensure_heading_style, ensure_table_
 # sanitize_document_name removed — path scrubbing handled centrally by agent-service
 
 MAX_CONTENT_BLOCKS = 500
+MAX_TABLE_COLUMNS = 63
+MAX_TABLE_CELLS_PER_CALL = 10000
+
+# Characters lxml refuses in a text node: C0 controls other than tab, newline and carriage return,
+# lone surrogates and the two noncharacters.
+_XML_ILLEGAL_CHARACTER = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 
 TableCell = Union[str, int, float, bool, None]
 
@@ -71,19 +77,56 @@ def _append_table(doc, rows: int, cols: int, data: Optional[List[List[Any]]]):
         table.style = 'Table Grid'
     except KeyError:
         pass
-    for i, row_data in enumerate(islice(data or [], rows)):
-        for j, cell_value in enumerate(islice(row_data, cols)):
-            table.cell(i, j).text = str(cell_value)
+    for row, row_data in zip(table.rows, data or []):
+        for cell, cell_value in zip(row.cells, row_data):
+            cell.text = str(cell_value)
     return table
+
+
+def _table_shape_problem(rows: List[List[TableCell]]) -> Optional[str]:
+    """Why a table block's rows cannot form a table, or None when they can."""
+    if not any(rows):
+        return "a table block needs at least one row with at least one cell"
+    columns = max(len(row) for row in rows)
+    if columns > MAX_TABLE_COLUMNS:
+        return f"a table block has at most {MAX_TABLE_COLUMNS} columns, got {columns}"
+    return None
+
+
+def _written_texts(block: ContentBlock) -> List[str]:
+    """The texts a block writes into the document."""
+    if block.type == "table":
+        return [str(cell) for row in block.rows for cell in row if cell is not None]
+    if block.type == "page_break":
+        return []
+    return [block.text]
+
+
+def _illegal_character_problem(block: ContentBlock) -> Optional[str]:
+    """Why a block's text cannot be stored in a Word document, or None when it can."""
+    where = "a table cell" if block.type == "table" else "the text"
+    for text in _written_texts(block):
+        match = _XML_ILLEGAL_CHARACTER.search(text)
+        if match:
+            return (f"{where} holds the control character U+{ord(match.group()):04X}, "
+                    "which a Word document cannot store; remove it")
+    return None
 
 
 def _content_block_problem(block: ContentBlock) -> Optional[str]:
     """Why a block cannot be written, or None when it can."""
     if block.type in ("heading", "paragraph") and not (block.text or "").strip():
         return f"a {block.type} block needs a non-empty text"
-    if block.type == "table" and not any(block.rows or []):
-        return "a table block needs at least one row with at least one cell"
-    return None
+    if block.type == "table":
+        problem = _table_shape_problem(block.rows or [])
+        if problem:
+            return problem
+    return _illegal_character_problem(block)
+
+
+def _table_cell_count(blocks: List[ContentBlock]) -> int:
+    """Grid cells the table blocks create: rows times the widest row, per table."""
+    return sum(len(block.rows) * max(len(row) for row in block.rows) for block in blocks if block.type == "table")
 
 
 def _validate_content_blocks(blocks: List[ContentBlock]) -> Optional[str]:
@@ -96,6 +139,9 @@ def _validate_content_blocks(blocks: List[ContentBlock]) -> Optional[str]:
         problem = _content_block_problem(block)
         if problem:
             return f"Invalid content block {index}: {problem}"
+    cells = _table_cell_count(blocks)
+    if cells > MAX_TABLE_CELLS_PER_CALL:
+        return f"Invalid content blocks: at most {MAX_TABLE_CELLS_PER_CALL} table cells per call, got {cells}"
     return None
 
 
