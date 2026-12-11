@@ -6,6 +6,7 @@ Supports multiple transports: stdio, sse, and streamable-http using standalone F
 
 import os
 import sys
+from typing import List, Optional
 from dotenv import load_dotenv
 
 # Load environment variables from .env file
@@ -23,8 +24,11 @@ from word_document_server.tools import (
     extended_document_tools,
     comment_tools
 )
-from word_document_server.tools.content_tools import replace_paragraph_block_below_header_tool
-from word_document_server.tools.content_tools import replace_block_between_manual_anchors_tool
+from word_document_server.tools.content_tools import (
+    ContentBlock,
+    replace_block_between_manual_anchors_tool,
+    replace_paragraph_block_below_header_tool,
+)
 
 
 def get_documents_root() -> str:
@@ -181,21 +185,21 @@ def register_tools():
         return document_tools.get_document_xml_tool(path)
 
     @mcp.tool()
-    def insert_header_near_text(filename: str, target_text: str = None, header_title: str = None, position: str = 'after', header_style: str = 'Heading 1', target_paragraph_index: int = None):
+    def insert_header_near_text(filename: str, target_text: Optional[str] = None, header_title: Optional[str] = None, position: str = 'after', header_style: str = 'Heading 1', target_paragraph_index: Optional[int] = None):
         """Insert a header (with specified style) before or after the target paragraph. Specify by text or paragraph index. Args: filename (str), target_text (str, optional), header_title (str), position ('before' or 'after'), header_style (str, default 'Heading 1'), target_paragraph_index (int, optional)."""
         path = resolve_document_path(filename)
         return content_tools.insert_header_near_text_tool(path, target_text, header_title, position, header_style, target_paragraph_index)
 
     @mcp.tool()
-    def insert_line_or_paragraph_near_text(filename: str, target_text: str = None, line_text: str = None, position: str = 'after', line_style: str = None, target_paragraph_index: int = None):
+    def insert_line_or_paragraph_near_text(filename: str, target_text: Optional[str] = None, line_text: Optional[str] = None, position: str = 'after', line_style: Optional[str] = None, target_paragraph_index: Optional[int] = None):
         """
-        Insert a new line or paragraph (with specified or matched style) before or after the target paragraph. Specify by text or paragraph index. Args: filename (str), target_text (str, optional), line_text (str), position ('before' or 'after'), line_style (str, optional), target_paragraph_index (int, optional).
+        Insert a new line or paragraph before or after the target paragraph. Specify by text or paragraph index. Args: filename (str), target_text (str, optional), line_text (str: the text to insert), position ('before' or 'after'), line_style (str, optional; without it the new paragraph takes the target's style, or Normal when the target is a heading), target_paragraph_index (int, optional).
         """
         path = resolve_document_path(filename)
         return content_tools.insert_line_or_paragraph_near_text_tool(path, target_text, line_text, position, line_style, target_paragraph_index)
 
     @mcp.tool()
-    def insert_numbered_list_near_text(filename: str, target_text: str = None, list_items: list = None, position: str = 'after', target_paragraph_index: int = None, bullet_type: str = 'bullet'):
+    def insert_numbered_list_near_text(filename: str, target_text: Optional[str] = None, list_items: Optional[List[str]] = None, position: str = 'after', target_paragraph_index: Optional[int] = None, bullet_type: str = 'bullet'):
         """Insert a bulleted or numbered list before or after the target paragraph. Specify by text or paragraph index. Args: filename (str), target_text (str, optional), list_items (list of str), position ('before' or 'after'), target_paragraph_index (int, optional), bullet_type ('bullet' for bullets or 'number' for numbered lists, default: 'bullet')."""
         path = resolve_document_path(filename)
         return content_tools.insert_numbered_list_near_text_tool(path, target_text, list_items, position, target_paragraph_index, bullet_type)
@@ -206,6 +210,9 @@ def register_tools():
                       font_name: str = None, font_size: int = None,
                       bold: bool = None, italic: bool = None, color: str = None):
         """Add a paragraph to a Word document with optional formatting.
+
+        The paragraph is appended at the END of the document. To write several
+        blocks in order, use add_content_blocks.
 
         Args:
             filename: Path to Word document
@@ -226,6 +233,9 @@ def register_tools():
                     bold: bool = None, italic: bool = None, border_bottom: bool = False):
         """Add a heading to a Word document with optional formatting.
 
+        The heading is appended at the END of the document. To write several
+        blocks in order, use add_content_blocks.
+
         Args:
             filename: Path to Word document
             text: Heading text
@@ -238,6 +248,26 @@ def register_tools():
         """
         path = resolve_document_path(filename)
         return content_tools.add_heading(path, text, level, font_name, font_size, bold, italic, border_bottom)
+
+    @mcp.tool()
+    def add_content_blocks(filename: str, blocks: List[ContentBlock]):
+        """Write headings, paragraphs, tables and page breaks at the end of a document, top to bottom.
+
+        ONE call carries the whole text of a new document: the blocks are written
+        in list order. A section is its heading block followed by its paragraph
+        blocks. Never send the headings in one call and the paragraphs in another.
+
+        Args:
+            filename: Path to Word document
+            blocks: The blocks in reading order. A block has only the keys type,
+                text, level, style and rows:
+                - {"type": "heading", "text": "Results", "level": 1} (level 1-9, default 1)
+                - {"type": "paragraph", "text": "...", "style": "Normal"} (style optional)
+                - {"type": "table", "rows": [["Team", "Budget"], ["Marketing", 50000]]}
+                - {"type": "page_break"}
+        """
+        path = resolve_document_path(filename)
+        return content_tools.add_content_blocks(path, blocks)
 
     @mcp.tool()
     def add_picture(filename: str, image_path: str, width: float = None):
@@ -486,14 +516,20 @@ def register_tools():
         return extended_document_tools.convert_to_pdf(path, output_path)
 
     @mcp.tool()
-    def replace_paragraph_block_below_header(filename: str, header_text: str, new_paragraphs: list, detect_block_end_fn=None):
-        """Reemplaza el bloque de párrafos debajo de un encabezado, evitando modificar TOC."""
+    def replace_paragraph_block_below_header(filename: str, header_text: str, new_paragraphs: List[str], detect_block_end_fn=None):
+        """Replace everything under the heading header_text, up to the next heading, with new paragraphs (TOC is left untouched).
+
+        new_paragraphs is a list of plain strings, one per paragraph, e.g. ["First paragraph.", "Second paragraph."].
+        """
         path = resolve_document_path(filename)
         return replace_paragraph_block_below_header_tool(path, header_text, new_paragraphs, detect_block_end_fn)
 
     @mcp.tool()
-    def replace_block_between_manual_anchors(filename: str, start_anchor_text: str, new_paragraphs: list, end_anchor_text: str = None, match_fn=None, new_paragraph_style: str = None):
-        """Replace all content between start_anchor_text and end_anchor_text (or next logical header if not provided)."""
+    def replace_block_between_manual_anchors(filename: str, start_anchor_text: str, new_paragraphs: List[str], end_anchor_text: Optional[str] = None, match_fn=None, new_paragraph_style: Optional[str] = None):
+        """Replace all content between start_anchor_text and end_anchor_text (or next logical header if not provided).
+
+        new_paragraphs is a list of plain strings, one per paragraph, e.g. ["First paragraph.", "Second paragraph."].
+        """
         path = resolve_document_path(filename)
         return replace_block_between_manual_anchors_tool(path, start_anchor_text, new_paragraphs, end_anchor_text, match_fn, new_paragraph_style)
 

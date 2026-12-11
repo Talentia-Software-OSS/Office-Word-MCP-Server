@@ -1,0 +1,24 @@
+name: Tool tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  tool-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -r requirements.txt "fastmcp>=3.2.4,<3.3" "python-docx>=1.2,<1.3" pytest
+      # python -m puts the repository root on sys.path so the tests can import word_document_server.
+      - name: Run the tool tests
+        run: python -m pytest tests/test_content_blocks.py tests/test_insert_near_text.py tests/test_replace_blocks.py

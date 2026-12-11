@@ -5,14 +5,205 @@ These tools add various types of content to Word documents,
 including headings, paragraphs, tables, images, and page breaks.
 """
 import os
-from typing import List, Optional, Dict, Any
+import re
+from typing import List, Literal, Optional, Dict, Any, Union
 from docx import Document
 from docx.shared import Inches, Pt, RGBColor
+from pydantic import BaseModel, ConfigDict, Field
 
 from word_document_server.utils.file_utils import check_file_writeable, ensure_docx_extension
 from word_document_server.utils.document_utils import find_and_replace_text, insert_header_near_text, insert_numbered_list_near_text, insert_line_or_paragraph_near_text, replace_paragraph_block_below_header, replace_block_between_manual_anchors
 from word_document_server.core.styles import ensure_heading_style, ensure_table_style
 # sanitize_document_name removed — path scrubbing handled centrally by agent-service
+
+MAX_CONTENT_BLOCKS = 500
+MAX_TABLE_COLUMNS = 63
+MAX_TABLE_CELLS_PER_CALL = 10000
+
+# Characters lxml refuses in a text node: C0 controls other than tab, newline and carriage return,
+# lone surrogates and the two noncharacters.
+_XML_ILLEGAL_CHARACTER = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+
+TableCell = Union[str, int, float, bool, None]
+
+
+class ContentBlock(BaseModel):
+    """One block of a document, written by add_content_blocks in list order.
+
+    level applies to headings, style to paragraphs and rows to tables; a key that
+    does not apply to the block's type is ignored.
+    """
+
+    model_config = ConfigDict(extra="forbid", coerce_numbers_to_str=True)
+
+    type: Literal["heading", "paragraph", "table", "page_break"]
+    text: Optional[str] = None
+    level: Optional[int] = Field(default=None, ge=1, le=9)
+    style: Optional[str] = None
+    rows: Optional[List[List[TableCell]]] = None
+
+
+def _append_heading(doc, text: str, level: int):
+    """Append a heading; fall back to bold Normal text when the heading style cannot be used."""
+    try:
+        return doc.add_heading(text, level=level)
+    except Exception:
+        heading = doc.add_paragraph(text)
+        heading.style = doc.styles['Normal']
+        if heading.runs:
+            run = heading.runs[0]
+            run.bold = True
+            run.font.size = Pt({1: 16, 2: 14}.get(level, 12))
+        return heading
+
+
+def _append_paragraph(doc, text: str, style: Optional[str]) -> Optional[str]:
+    """Append a paragraph. Returns the requested style name when it does not exist (Normal is used)."""
+    paragraph = doc.add_paragraph(text)
+    if not style:
+        return None
+    try:
+        paragraph.style = style
+        return None
+    except (KeyError, ValueError):
+        paragraph.style = doc.styles['Normal']
+        return style
+
+
+def _append_table(doc, rows: int, cols: int, data: Optional[List[List[Any]]]):
+    """Append a rows x cols grid table and fill it with str() of data, cut to the grid."""
+    table = doc.add_table(rows=rows, cols=cols)
+    try:
+        table.style = 'Table Grid'
+    except KeyError:
+        pass
+    for row, row_data in zip(table.rows, data or []):
+        for cell, cell_value in zip(row.cells, row_data):
+            cell.text = str(cell_value)
+    return table
+
+
+def _table_shape_problem(rows: List[List[TableCell]]) -> Optional[str]:
+    """Why a table block's rows cannot form a table, or None when they can."""
+    if not any(rows):
+        return "a table block needs at least one row with at least one cell"
+    columns = max(len(row) for row in rows)
+    if columns > MAX_TABLE_COLUMNS:
+        return f"a table block has at most {MAX_TABLE_COLUMNS} columns, got {columns}"
+    return None
+
+
+def _written_texts(block: ContentBlock) -> List[str]:
+    """The texts a block writes into the document."""
+    if block.type == "table":
+        return [str(cell) for row in block.rows for cell in row if cell is not None]
+    if block.type == "page_break":
+        return []
+    return [block.text]
+
+
+def _illegal_character_problem(block: ContentBlock) -> Optional[str]:
+    """Why a block's text cannot be stored in a Word document, or None when it can."""
+    where = "a table cell" if block.type == "table" else "the text"
+    for text in _written_texts(block):
+        match = _XML_ILLEGAL_CHARACTER.search(text)
+        if match:
+            return (f"{where} holds the control character U+{ord(match.group()):04X}, "
+                    "which a Word document cannot store; remove it")
+    return None
+
+
+def _content_block_problem(block: ContentBlock) -> Optional[str]:
+    """Why a block cannot be written, or None when it can."""
+    if block.type in ("heading", "paragraph") and not (block.text or "").strip():
+        return f"a {block.type} block needs a non-empty text"
+    if block.type == "table":
+        problem = _table_shape_problem(block.rows or [])
+        if problem:
+            return problem
+    return _illegal_character_problem(block)
+
+
+def _table_cell_count(blocks: List[ContentBlock]) -> int:
+    """Grid cells the table blocks create: rows times the widest row, per table."""
+    return sum(len(block.rows) * max(len(row) for row in block.rows) for block in blocks if block.type == "table")
+
+
+def _validate_content_blocks(blocks: List[ContentBlock]) -> Optional[str]:
+    """The first problem of the block list, in the shape the gateway classifies, or None."""
+    if not blocks:
+        return "Invalid content blocks: at least one block is required"
+    if len(blocks) > MAX_CONTENT_BLOCKS:
+        return f"Invalid content blocks: at most {MAX_CONTENT_BLOCKS} blocks per call, got {len(blocks)}"
+    for index, block in enumerate(blocks):
+        problem = _content_block_problem(block)
+        if problem:
+            return f"Invalid content block {index}: {problem}"
+    cells = _table_cell_count(blocks)
+    if cells > MAX_TABLE_CELLS_PER_CALL:
+        return f"Invalid content blocks: at most {MAX_TABLE_CELLS_PER_CALL} table cells per call, got {cells}"
+    return None
+
+
+def _append_content_block(doc, block: ContentBlock) -> Optional[str]:
+    """Append one validated block. Returns a paragraph style name that was not found."""
+    if block.type == "heading":
+        _append_heading(doc, block.text, block.level or 1)
+    elif block.type == "paragraph":
+        return _append_paragraph(doc, block.text, block.style)
+    elif block.type == "table":
+        data = [["" if cell is None else cell for cell in row] for row in block.rows]
+        _append_table(doc, len(data), max(len(row) for row in data), data)
+    else:
+        doc.add_page_break()
+    return None
+
+
+def _content_blocks_summary(filename: str, blocks: List[ContentBlock], missing_styles: List[str]) -> str:
+    counts = {kind: sum(1 for block in blocks if block.type == kind) for kind in ("heading", "paragraph", "table")}
+    summary = (f"Added {len(blocks)} content blocks to {filename} ({counts['heading']} headings, "
+               f"{counts['paragraph']} paragraphs, {counts['table']} tables)")
+    if missing_styles:
+        names = ", ".join(f"'{name}'" for name in dict.fromkeys(missing_styles))
+        summary += f"; style {names} not found, Normal used"
+    return summary
+
+
+async def add_content_blocks(filename: str, blocks: List[ContentBlock]) -> str:
+    """Append headings, paragraphs, tables and page breaks at the end of a document, in list order.
+
+    Every block is validated first; nothing is written when one is invalid. The
+    document is opened once and saved once.
+
+    Args:
+        filename: Path to the Word document
+        blocks: The blocks, top to bottom
+    """
+    filename = ensure_docx_extension(filename)
+
+    problem = _validate_content_blocks(blocks)
+    if problem:
+        return problem
+
+    if not os.path.exists(filename):
+        return f"Document {filename} does not exist"
+
+    is_writeable, error_message = check_file_writeable(filename)
+    if not is_writeable:
+        return f"Cannot modify document: {error_message}. Consider creating a copy first or creating a new document."
+
+    try:
+        doc = Document(filename)
+        ensure_heading_style(doc)
+        missing_styles = []
+        for block in blocks:
+            missing_style = _append_content_block(doc, block)
+            if missing_style:
+                missing_styles.append(missing_style)
+        doc.save(filename)
+    except Exception as e:
+        return f"Failed to add content blocks: {str(e)}"
+    return _content_blocks_summary(filename, blocks, missing_styles)
 
 
 async def add_heading(filename: str, text: str, level: int = 1,
@@ -59,23 +250,7 @@ async def add_heading(filename: str, text: str, level: int = 1,
         # Ensure heading styles exist
         ensure_heading_style(doc)
 
-        # Try to add heading with style
-        try:
-            heading = doc.add_heading(text, level=level)
-        except Exception as style_error:
-            # If style-based approach fails, use direct formatting
-            heading = doc.add_paragraph(text)
-            heading.style = doc.styles['Normal']
-            if heading.runs:
-                run = heading.runs[0]
-                run.bold = True
-                # Adjust size based on heading level
-                if level == 1:
-                    run.font.size = Pt(16)
-                elif level == 2:
-                    run.font.size = Pt(14)
-                else:
-                    run.font.size = Pt(12)
+        heading = _append_heading(doc, text, level)
 
         # Apply formatting to all runs in the heading
         if any([font_name, font_size, bold is not None, italic is not None]):
@@ -201,25 +376,7 @@ async def add_table(filename: str, rows: int, cols: int, data: Optional[List[Lis
 
     try:
         doc = Document(filename)
-        table = doc.add_table(rows=rows, cols=cols)
-
-        # Try to set the table style
-        try:
-            table.style = 'Table Grid'
-        except KeyError:
-            # If style doesn't exist, add basic borders
-            pass
-
-        # Fill table with data if provided
-        if data:
-            for i, row_data in enumerate(data):
-                if i >= rows:
-                    break
-                for j, cell_text in enumerate(row_data):
-                    if j >= cols:
-                        break
-                    table.cell(i, j).text = str(cell_text)
-
+        _append_table(doc, rows, cols, data)
         doc.save(filename)
         # sanitize_document_name removed — agent-service sanitizer handles path scrubbing
         return f"Table ({rows}x{cols}) added to {filename}"
@@ -477,8 +634,18 @@ async def search_and_replace(filename: str, find_text: str, replace_text: str) -
     except Exception as e:
         return f"Failed to search and replace: {str(e)}"
 
+def _blank_text_problem(argument_name: str, text: Optional[str]) -> Optional[str]:
+    """The classified failure for a missing or blank text argument, or None when it has text."""
+    if text is None or not str(text).strip():
+        return f"Invalid {argument_name}: a non-empty text is required"
+    return None
+
+
 async def insert_header_near_text_tool(filename: str, target_text: str = None, header_title: str = "", position: str = 'after', header_style: str = 'Heading 1', target_paragraph_index: int = None) -> str:
     """Insert a header (with specified style) before or after the target paragraph. Specify by text or paragraph index."""
+    problem = _blank_text_problem("header_title", header_title)
+    if problem:
+        return problem
     filename = ensure_docx_extension(filename)
     return insert_header_near_text(filename, target_text, header_title, position, header_style, target_paragraph_index)
 
@@ -489,6 +656,9 @@ async def insert_numbered_list_near_text_tool(filename: str, target_text: str = 
 
 async def insert_line_or_paragraph_near_text_tool(filename: str, target_text: str = None, line_text: str = "", position: str = 'after', line_style: str = None, target_paragraph_index: int = None) -> str:
     """Insert a new line or paragraph (with specified or matched style) before or after the target paragraph. Specify by text or paragraph index."""
+    problem = _blank_text_problem("line_text", line_text)
+    if problem:
+        return problem
     filename = ensure_docx_extension(filename)
     return insert_line_or_paragraph_near_text(filename, target_text, line_text, position, line_style, target_paragraph_index)
 

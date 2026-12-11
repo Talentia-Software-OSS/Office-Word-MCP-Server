@@ -4,8 +4,6 @@ Document utility functions for Word Document Server.
 import json
 from typing import Dict, List, Any
 from docx import Document
-from docx.oxml.table import CT_Tbl
-from docx.oxml.text.paragraph import CT_P
 from docx.oxml.ns import qn
 from docx.oxml import OxmlElement
 
@@ -240,6 +238,15 @@ def insert_header_near_text(doc_path: str, target_text: str = None, header_title
         return f"Failed to insert header: {str(e)}"
 
 
+def _inserted_line_style_name(anchor, line_style: str = None) -> str:
+    """Style of a line inserted next to anchor: the given one, Normal next to a heading, title or subtitle, else the anchor's."""
+    if line_style:
+        return line_style
+    if is_heading_paragraph(anchor) or anchor.style.name.lower() in ('title', 'subtitle'):
+        return 'Normal'
+    return anchor.style.name
+
+
 def insert_line_or_paragraph_near_text(doc_path: str, target_text: str = None, line_text: str = "", position: str = 'after', line_style: str = None, target_paragraph_index: int = None) -> str:
     """
     Insert a new line or paragraph (with specified or matched style) before or after the target paragraph.
@@ -279,8 +286,7 @@ def insert_line_or_paragraph_near_text(doc_path: str, target_text: str = None, l
                 if p is para:
                     anchor_index = i
                     break
-        # Determine style: use provided or match target
-        style = line_style if line_style else para.style
+        style = _inserted_line_style_name(para, line_style)
         new_para = doc.add_paragraph(line_text, style=style)
         if position == 'before':
             para._element.addprevious(new_para._element)
@@ -528,6 +534,45 @@ def replace_paragraph_block_below_header(
     return f"Replaced content under '{header_text}' with {len(new_paragraphs)} paragraph(s), style: {style_to_use}, removed {removed_count} elements."
 
 
+_PARAGRAPH_TAG = qn('w:p')
+_EMPHASIS_TAGS = (qn('w:b'), qn('w:caps'), qn('w:sz'))
+
+
+def _element_text(el) -> str:
+    """The text of a body element (all its w:t nodes), stripped."""
+    return "".join(node.text or '' for node in el.iter() if node.tag == qn('w:t')).strip()
+
+
+def _is_anchor(el, anchor_text: str, match_fn, is_end: bool) -> bool:
+    """True when the paragraph element is the anchor: match_fn decides when given, else exact text."""
+    if el.tag != _PARAGRAPH_TAG:
+        return False
+    text = _element_text(el)
+    if match_fn:
+        return bool(match_fn(text, el, is_end=True)) if is_end else bool(match_fn(text, el))
+    return text == anchor_text.strip()
+
+
+def _is_logical_header(el) -> bool:
+    """A heading- or Title-styled paragraph, or one whose runs are bold, all caps or sized."""
+    if el.tag != _PARAGRAPH_TAG:
+        return False
+    style = el.find(f"{qn('w:pPr')}/{qn('w:pStyle')}")
+    style_id = (style.get(qn('w:val'), '') if style is not None else '').lower()
+    if style_id.startswith('heading') or style_id == 'title':
+        return True
+    return any(
+        rpr.find(tag) is not None
+        for rpr in el.iter(qn('w:rPr'))
+        for tag in _EMPHASIS_TAGS
+    )
+
+
+def _first_index(elements, begin: int, predicate):
+    """Index of the first element from begin on that satisfies predicate, or None."""
+    return next((i for i in range(begin, len(elements)) if predicate(elements[i])), None)
+
+
 def replace_block_between_manual_anchors(
     doc_path: str,
     start_anchor_text: str,
@@ -537,82 +582,35 @@ def replace_block_between_manual_anchors(
     new_paragraph_style: str = None
 ) -> str:
     """
-    Replace all content (paragraphs, tables, etc.) between start_anchor_text and end_anchor_text (or next logical header if not provided).
-    If end_anchor_text is None, deletes until next visually distinct paragraph (bold, all caps, or different font size), or end of document.
-    Inserts new_paragraphs after the start anchor.
+    Replace all content (paragraphs, tables, etc.) between start_anchor_text and end_anchor_text.
+    Without end_anchor_text the block ends at the next logical header (a heading- or Title-styled
+    paragraph, or a bold, all-caps or sized one), or at the end of the document.
+    Inserts new_paragraphs after the start anchor, which is kept.
     """
-    from docx import Document
     import os
     if not os.path.exists(doc_path):
         return f"Document {doc_path} not found."
     doc = Document(doc_path)
     body = doc.element.body
     elements = list(body)
-    start_idx = None
-    end_idx = None
-    # Find start anchor
-    for i, el in enumerate(elements):
-        if el.tag == CT_P.tag:
-            p_text = "".join([node.text or '' for node in el.iter() if node.tag.endswith('}t')]).strip()
-            if match_fn:
-                if match_fn(p_text, el):
-                    start_idx = i
-                    break
-            elif p_text == start_anchor_text.strip():
-                start_idx = i
-                break
+    start_idx = _first_index(elements, 0, lambda el: _is_anchor(el, start_anchor_text, match_fn, False))
     if start_idx is None:
         return f"Start anchor '{start_anchor_text}' not found."
-    # Find end anchor
     if end_anchor_text:
-        for i in range(start_idx + 1, len(elements)):
-            el = elements[i]
-            if el.tag == CT_P.tag:
-                p_text = "".join([node.text or '' for node in el.iter() if node.tag.endswith('}t')]).strip()
-                if match_fn:
-                    if match_fn(p_text, el, is_end=True):
-                        end_idx = i
-                        break
-                elif p_text == end_anchor_text.strip():
-                    end_idx = i
-                    break
+        end_idx = _first_index(elements, start_idx + 1, lambda el: _is_anchor(el, end_anchor_text, match_fn, True))
+        if end_idx is None:
+            return f"End anchor '{end_anchor_text}' not found after '{start_anchor_text}'."
     else:
-        # Heuristic: next visually distinct paragraph (bold, all caps, or different font size), or end of document
-        for i in range(start_idx + 1, len(elements)):
-            el = elements[i]
-            if el.tag == CT_P.tag:
-                # Check for bold, all caps, or font size
-                runs = [node for node in el.iter() if node.tag.endswith('}r')]
-                for run in runs:
-                    rpr = run.find(qn('w:rPr'))
-                    if rpr is not None:
-                        if rpr.find(qn('w:b')) is not None or rpr.find(qn('w:caps')) is not None or rpr.find(qn('w:sz')) is not None:
-                            end_idx = i
-                            break
-                if end_idx is not None:
-                    break
-    # Mark elements for removal
-    to_remove = []
-    for i in range(start_idx + 1, end_idx if end_idx is not None else len(elements)):
-        to_remove.append(elements[i])
+        end_idx = _first_index(elements, start_idx + 1, _is_logical_header)
+    # The final w:sectPr of the body is document layout, never block content.
+    to_remove = [el for el in elements[start_idx + 1:end_idx] if el.tag != qn('w:sectPr')]
     for el in to_remove:
         body.remove(el)
-    doc.save(doc_path)
-    # Reload and find start anchor for insertion
-    doc = Document(doc_path)
-    paras = doc.paragraphs
-    anchor_idx = None
-    for i, para in enumerate(paras):
-        if para.text.strip() == start_anchor_text.strip():
-            anchor_idx = i
-            break
-    if anchor_idx is None:
-        return f"Start anchor '{start_anchor_text}' not found after deletion (unexpected)."
-    anchor_para = paras[anchor_idx]
     style_to_use = new_paragraph_style or "Normal"
+    anchor = elements[start_idx]
     for text in new_paragraphs:
         new_para = doc.add_paragraph(text, style=style_to_use)
-        anchor_para._element.addnext(new_para._element)
-        anchor_para = new_para
+        anchor.addnext(new_para._element)
+        anchor = new_para._element
     doc.save(doc_path)
     return f"Replaced content between '{start_anchor_text}' and '{end_anchor_text or 'next logical header'}' with {len(new_paragraphs)} paragraph(s), style: {style_to_use}, removed {len(to_remove)} elements."
